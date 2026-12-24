@@ -27,7 +27,7 @@
 | Windows 10/11 | 拖拽 bat 是 Windows 专用；Linux/macOS 直接用命令行（见下） |
 | **Python 3.9+** | https://www.python.org/downloads/ ，安装时勾选 **Add python.exe to PATH** |
 | 两个 pip 包 | `fonttools`、`cryptography` —— 拖拽时会自动提示安装 |
-| `template.apk` | 官方字体包模板，**不随仓库分发**，用 `get-template.bat` 从你自己的手机拉取 |
+| `template.apk` | 官方字体包模板，**仓库分发的是Leitz Phone 1的，暂不确定其他机型是否可用**，建议用 `get-template.bat` 从你自己的手机拉取 |
 | `adb`（可选） | 只为一键安装服务；`get-adb.bat` 自动下载，或自己放 PATH 里 |
 | 互联网 | 只在装依赖 / 下载 adb 时需要；**打包本身完全离线** |
 
@@ -145,7 +145,7 @@ python3 shfontpack.py MyFont.ttf --template /path/to/template.apk
 | Windows 10/11 | Drag&drop bats are Windows-only; Linux/macOS use the CLI below |
 | **Python 3.9+** | https://www.python.org/downloads/ — tick **Add python.exe to PATH** |
 | Two pip packages | `fonttools`, `cryptography` — the drag flow offers to install them |
-| `template.apk` | An official SHARP font package, **not shipped** — pull it from your own phone with `get-template.bat` |
+| `template.apk` | An official SHARP font package, **Distributed from the warehouse is for the Leitz Phone 1; compatibility with other devices is TBD.** — pull it from your own phone with `get-template.bat` |
 | `adb` (optional) | Only for one-click install; `get-adb.bat` downloads it, or put your own on PATH |
 | Internet | Only for pip / adb download — **packing itself is fully offline** |
 
