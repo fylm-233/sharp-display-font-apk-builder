@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2026 風雨鈴木（FYLM）
+Copyright (c) 2026 shfontpack contributors
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -19,3 +19,15 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+-------------------------------------------------------------------------------
+
+Third-party components (not part of this repository's source):
+
+- adb.exe / AdbWinApi.dll / AdbWinUsbApi.dll are downloaded at runtime by
+  get-adb.bat from Google's Android platform-tools and are licensed under the
+  Apache License, Version 2.0 (NOTICE.txt is included in that download).
+- template.apk is an official SHARP font package pulled from the user's own
+  device; it is not distributed here.
+- Fonts are not distributed in this repository.  For example, "LXGW WenKai"
+  used in the docs is licensed under the SIL Open Font License 1.1.
