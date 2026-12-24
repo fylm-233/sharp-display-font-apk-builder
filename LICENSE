@@ -22,12 +22,9 @@ SOFTWARE.
 
 -------------------------------------------------------------------------------
 
-Third-party components (not part of this repository's source):
+device/ is a modified version of mitschud/DirtyFrag
+(https://github.com/mitschud/DirtyFrag) and is licensed under
+GPL-2.0-only, not MIT.  See device/README.md.
 
-- adb.exe / AdbWinApi.dll / AdbWinUsbApi.dll are downloaded at runtime by
-  get-adb.bat from Google's Android platform-tools and are licensed under the
-  Apache License, Version 2.0 (NOTICE.txt is included in that download).
-- template.apk is an official SHARP font package pulled from the user's own
-  device; it is not distributed here.
-- Fonts are not distributed in this repository.  For example, "LXGW WenKai"
-  used in the docs is licensed under the SIL Open Font License 1.1.
+The sample font "LXGW WenKai" is licensed under the SIL Open Font License 1.1
+and is not distributed in this repository.

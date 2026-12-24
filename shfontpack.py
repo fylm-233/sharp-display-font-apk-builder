@@ -8,17 +8,13 @@ Font Manager.  The format was reverse engineered from Sharp's
 libdlfont.so / libdlfont_crypto.so (see docs/FORMAT.md).
 
   python shfontpack.py MyFont.ttf --display "My Font"
-  python shfontpack.py MyFont.ttf --template template.apk --install
+  python shfontpack.py MyFont.ttf --template sharp_font_package.apk --key rsa_private.pem
 
 Requirements:  pip install fonttools cryptography
 
-First run: get-template.bat (pulls an official font package from your phone)
-and optionally get-adb.bat (for --install).
-
-Only the RSA *public* key ships with this repo (keys/sharp_rsa_public.pem) -
-packing needs nothing secret.  The template APK is Sharp's file and is NOT
-shipped: get it from your own device.  Paths go in config.json (or the
-SHFONTPACK_KEY / SHFONTPACK_TEMPLATE env vars, or --key/--template).
+The RSA key and the template APK are NOT shipped with this tool: the key is a
+device secret and the template is a Sharp font package.  Put your own paths in
+config.json (or SHFONTPACK_KEY / SHFONTPACK_TEMPLATE env vars, or --key/--template).
 """
 from __future__ import annotations
 
@@ -391,12 +387,10 @@ def env_report() -> int:
     cfg = jload_config()
     key = os.environ.get("SHFONTPACK_KEY") or cfg.get("key") or os.path.join("keys", "sharp_rsa_public.pem")
     tpl = os.environ.get("SHFONTPACK_TEMPLATE") or cfg.get("template")
-    if not tpl and os.path.isfile(os.path.join(HERE, "template.apk")):
-        tpl = "template.apk"
     kp = resolve_path(key, HERE)
     tp = resolve_path(tpl, HERE) if tpl else None
     print(f"  rsa key       : {'OK  ' + kp if os.path.isfile(kp) else '缺失 ' + str(kp)}")
-    print(f"  template apk  : {'OK  ' + tp if tp and os.path.isfile(tp) else '缺失 ' + str(tp or '未配置（跑 get-template.bat）')}")
+    print(f"  template apk  : {'OK  ' + tp if tp and os.path.isfile(tp) else '缺失 ' + str(tp)}")
     adb = find_adb()
     print(f"  adb           : {adb or '未找到（只影响 --install 一键安装）'}")
     if not ok:
@@ -455,8 +449,6 @@ def main(argv=None):
     env = os.environ
     key_path = args.key or env.get("SHFONTPACK_KEY") or cfg.get("key")
     tpl_path = args.template or env.get("SHFONTPACK_TEMPLATE") or cfg.get("template")
-    if not tpl_path and os.path.isfile(os.path.join(HERE, "template.apk")):
-        tpl_path = "template.apk"          # sitting right next to the script
     if not key_path:
         # the repo ships the LP-01 RSA *public* key; it is all that is needed to pack
         bundled_pub = os.path.join(HERE, "keys", "sharp_rsa_public.pem")
