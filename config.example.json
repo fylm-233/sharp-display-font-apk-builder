@@ -1,0 +1,5 @@
+{
+  "_comment": "copy to config.json and edit. Paths may be absolute or relative to this folder.",
+  "key": "keys/sharp_rsa_public.pem",
+  "template": "template.apk"
+}
