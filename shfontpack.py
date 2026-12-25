@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """
-shfontpack - build a custom SHARP "download font" package APK from any TTF.
+shfontpack 0.2.1 - package a TTF/OTF or selected TTC/OTC face for SHARP download-font.
 
-Drop a TTF in, get a signed font package you can install and pick in Sharp's
+Drop a font in, get a package for testing with Sharp's
 Font Manager.  The format was reverse engineered from Sharp's
 libdlfont.so / libdlfont_crypto.so (see docs/FORMAT.md).
 
@@ -18,6 +18,9 @@ config.json (or SHFONTPACK_KEY / SHFONTPACK_TEMPLATE env vars, or --key/--templa
 """
 from __future__ import annotations
 
+import math
+import subprocess
+
 import argparse
 import base64
 import datetime
@@ -25,12 +28,11 @@ import hashlib
 import os
 import random
 import re
-import shutil
 import string
 import struct
-import subprocess
 import sys
 import tempfile
+import unicodedata
 import zipfile
 import zlib
 
@@ -43,15 +45,14 @@ try:
     from cryptography.hazmat.primitives.serialization import pkcs7, Encoding
 except ImportError:  # friendly message instead of a traceback
     raise SystemExit(
-        "shfontpack: 缺少 Python 依赖 (cryptography / fonttools).\n"
-        f"  当前 Python: {sys.executable}\n"
-        "  安装:  python -m pip install -r requirements.txt\n"
-        "  或:    python -m pip install fonttools cryptography\n"
-        "  (pip 慢可加:  -i https://pypi.tuna.tsinghua.edu.cn/simple )\n"
-        "  注意: 必须给「运行本脚本的这个 Python」装依赖。")
+        "shfontpack: missing Python packages.\n"
+        "  install them with:  python -m pip install -r requirements.txt\n"
+        "  (or:  pip install fonttools cryptography)\n"
+        "  The Python that runs this script must be the one you installed them for.")
 
 # ---------------------------------------------------------------- constants
 CHUNK_SIZE = 0x19000            # plaintext bytes per AES-CBC chunk (official fonts use this)
+MEASURED_FONT0_LIMIT = 127 * 204800
 TEMPLATE_HINT = "official SHARP font package APK (e.g. TA_POPsuzuki_2.1.1.apk from your device)"
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -59,7 +60,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 
 # ---------------------------------------------------------------- helpers
 def human(n: int) -> str:
-    return f"{n:,} bytes ({n / 1024 / 1024:.2f} MB)"
+    return f"{n:,} bytes ({n / 1_000_000:.3f} MB / {n / 1048576:.3f} MiB)"
 
 
 def jload_config() -> dict:
@@ -339,220 +340,260 @@ def verify_package(out: str, plain: bytes, aes_key: bytes, private_key) -> None:
 
 
 # ---------------------------------------------------------------- CLI
-def find_adb(explicit: str | None = None) -> str | None:
-    """--adb / $ADB / <script>/adb/adb(.exe) / <script>/platform-tools/adb(.exe) / PATH"""
-    exe = "adb.exe" if os.name == "nt" else "adb"
-    cands = [explicit, os.environ.get("ADB"),
-             os.path.join(HERE, "adb", exe),
-             os.path.join(HERE, "platform-tools", exe)]
-    for c in cands:
-        if c and os.path.isfile(c):
-            return c
-    return shutil.which("adb")
-
-
-def adb_install(apk: str, adb: str | None, name: str) -> int:
-    if not adb:
-        print("[!] 找不到 adb（只影响 --install，打包本身不受影响）。")
-        print("    可以: 把 adb.exe 放进脚本目录的 adb\\ 里, 或 --adb 指定路径, 或装进 PATH；")
-        print("    也可以手动把 APK 拷进手机点安装。")
-        return 1
-    print(f"[i] {adb} install -r {apk}")
-    rc = subprocess.call([adb, "install", "-r", apk])
-    if rc == 0:
-        print(f"[ok] 已安装。去 Font Manager 里点 SHARP_{name} → 重启生效。")
-    else:
-        print(f"[!] adb install 失败 (rc={rc})。手机需解锁、开 USB 调试并允许本机授权；")
-        print("    也可以手动把 APK 拷进手机安装。")
-    return rc
-
-
-def env_report() -> int:
-    """--check: print what is present / missing and how to fix it."""
-    print("shfontpack 环境检查")
-    print(f"  python        : {sys.version.split()[0]}  ({sys.executable})")
-    ok = True
-    try:
-        import fontTools as _ft
-        print(f"  fonttools     : {_ft.version}")
-    except Exception as e:  # noqa: BLE001
-        ok = False
-        print(f"  fonttools     : 缺失 ({e})")
-    try:
-        import cryptography as _cr
-        print(f"  cryptography  : {_cr.__version__}")
-    except Exception as e:  # noqa: BLE001
-        ok = False
-        print(f"  cryptography  : 缺失 ({e})")
-    cfg = jload_config()
-    key = os.environ.get("SHFONTPACK_KEY") or cfg.get("key") or os.path.join("keys", "sharp_rsa_public.pem")
-    tpl = os.environ.get("SHFONTPACK_TEMPLATE") or cfg.get("template")
-    kp = resolve_path(key, HERE)
-    tp = resolve_path(tpl, HERE) if tpl else None
-    print(f"  rsa key       : {'OK  ' + kp if os.path.isfile(kp) else '缺失 ' + str(kp)}")
-    print(f"  template apk  : {'OK  ' + tp if tp and os.path.isfile(tp) else '缺失 ' + str(tp)}")
-    adb = find_adb()
-    print(f"  adb           : {adb or '未找到（只影响 --install 一键安装）'}")
-    if not ok:
-        print("  -> 先运行:  python -m pip install -r requirements.txt")
-        print("     (pip 慢:  python -m pip install -i https://pypi.tuna.tsinghua.edu.cn/simple -r requirements.txt)")
-    elif not os.path.isfile(kp) or not (tp and os.path.isfile(tp)):
-        print("  -> key/template 缺失：检查 config.json，或用 --key / --template 指定。")
-        return 1
-    return 0 if ok else 1
-
-
 def pick_name(family: str, length: int = 12) -> str:
-    base = "".join(c for c in family if c.isascii() and c.isalnum())
+    base = "".join(c for c in family if c.isascii() and c.isalnum()) or "SFP"
     if len(base) >= length:
         return base[:length]
     rng = random.SystemRandom()
     tail = "".join(rng.choice(string.ascii_uppercase + string.digits) for _ in range(length - len(base)))
-    return (base or "SFP") + tail
+    return base + tail
+
+
+def encrypted_font_size(n: int) -> int:
+    """Exact length of existing font0 format, including block prefix and padding."""
+    if n < 0:
+        raise ValueError("negative font length")
+    full, rem = divmod(n, CHUNK_SIZE)
+    return full * (4 + CHUNK_SIZE + 16) + (4 + rem + (16 - rem % 16) if rem else 0)
+
+
+def max_plain_size(limit=MEASURED_FONT0_LIMIT) -> int:
+    lo, hi = 0, limit
+    while lo < hi:
+        mid = (lo + hi + 1) // 2
+        if encrypted_font_size(mid) <= limit:
+            lo = mid
+        else:
+            hi = mid - 1
+    return lo
+
+
+def face_name(font):
+    for nid in (16, 1, 4):
+        name = font["name"].getDebugName(nid) or ""
+        if name.strip():
+            return name.strip()
+    return "Unnamed"
+
+
+def face_title(font):
+    family = face_name(font)
+    sub = font["name"].getDebugName(17) or font["name"].getDebugName(2) or ""
+    outline = "TrueType glyf" if "glyf" in font else "CFF/CFF2" if ("CFF " in font or "CFF2" in font) else "unknown"
+    return f"{family} / {sub} ({outline}; {len(font.getBestCmap() or {})} Unicode codepoints)"
+
+
+def font_fingerprint(font):
+    # All Unicode subtables including variation selector mappings; glyph order as well.
+    maps = []
+    for t in font["cmap"].tables:
+        if not t.isUnicode():
+            continue
+        cm = tuple(sorted(getattr(t, "cmap", {}).items()))
+        uv = tuple(sorted((k, tuple(v)) for k, v in getattr(t, "uvsDict", {}).items()))
+        maps.append((t.platformID, t.platEncID, t.language, t.format, cm, uv))
+    return tuple(font.getGlyphOrder()), tuple(maps)
+
+
+def choose_collection_face(count):
+    """Interactive choice with a clear default; scripts can still pass --face."""
+    if count < 1:
+        raise ValueError("empty font collection")
+    if count == 1:
+        return 0
+    if sys.stdin is None or not sys.stdin.isatty():
+        print("[i] 非交互模式，自动选择 [0]；可用 --face 指定其他字型。")
+        return 0
+    while True:
+        try:
+            answer = unicodedata.normalize("NFKC", input(
+                f"请选择字型编号 0-{count - 1}（直接回车选 0，输入 Q 取消）："
+            )).strip()
+        except EOFError:
+            print("[i] 未收到输入，自动选择 [0]。")
+            return 0
+        if not answer:
+            return 0
+        if answer.casefold() == "q":
+            print("[i] 已取消，未生成 APK。")
+            raise SystemExit(0)
+        if answer.isascii() and answer.isdecimal():
+            # Avoid trying to parse an arbitrarily long integer typed by mistake.
+            try:
+                index = int(answer)
+            except ValueError:
+                index = -1
+            if 0 <= index < count:
+                return index
+        print(f"[!] 编号无效，请重新输入 0-{count - 1}，或直接回车。")
+
+
+def prepare_font(path, tmpdir, face=None, list_faces=False, trim_hinting=False):
+    """Pick a TTC/OTC face, not a raw collection; don't alter standalone input by default."""
+    from fontTools.ttLib import TTFont, TTCollection
+    with open(path, "rb") as f:
+        magic = f.read(4)
+    is_collection = magic == b"ttcf"
+    if not is_collection and magic not in (b"\x00\x01\x00\x00", b"OTTO", b"true"):
+        raise ValueError("not a TTF/OTF/TTC/OTC file")
+    if is_collection:
+        collection = TTCollection(path, lazy=True)
+        try:
+            count = len(collection.fonts)
+            print(f"[i] collection: {count} face(s)")
+            for i, f in enumerate(collection.fonts):
+                print(f"    [{i}] {face_title(f)}")
+        finally:
+            collection.close()
+        if list_faces:
+            return None
+        if face is None:
+            face = choose_collection_face(count)
+        if not 0 <= face < count:
+            raise ValueError(f"--face must be in [0, {count - 1}]")
+    elif face not in (None, 0):
+        raise ValueError("--face is only meaningful for a collection")
+    font = TTFont(path, fontNumber=face if is_collection else -1, recalcTimestamp=False)
+    try:
+        family = face_name(font)
+        detail = face_title(font)
+        if list_faces:
+            print(f"    [0] {detail}")
+            return None
+        before = font_fingerprint(font)
+        if trim_hinting:
+            if "glyf" not in font or "fvar" in font or "cvar" in font:
+                raise ValueError("--trim-hinting only supports static TrueType glyf faces")
+            font["glyf"].removeHinting()
+            for tag in ("fpgm", "prep", "cvt ", "hdmx", "VDMX", "LTSH", "DSIG"):
+                if tag in font:
+                    del font[tag]
+        selected = path
+        if is_collection or trim_hinting:
+            selected = os.path.join(tmpdir, "selected.ttf" if "glyf" in font else "selected.otf")
+            # A collection-level DSIG does not authenticate a reserialized standalone face.
+            if "DSIG" in font:
+                del font["DSIG"]
+            font.save(selected)
+        if is_collection or trim_hinting:
+            check = TTFont(selected, recalcTimestamp=False)
+            try:
+                if font_fingerprint(check) != before:
+                    raise ValueError("glyph order or Unicode/variation coverage changed; refusing output")
+            finally:
+                check.close()
+            print("[ok] glyph order and all Unicode/UVS cmap mappings preserved")
+        return selected, family, detail, len(font.getGlyphOrder()), len(font.getBestCmap() or {})
+    finally:
+        font.close()
 
 
 def main(argv=None):
     try:
         import fontTools  # noqa: F401
     except ImportError:
-        raise SystemExit(
-            "shfontpack: missing fonttools.\n"
-            "  install it with:  python -m pip install -r requirements.txt")
-    ap = argparse.ArgumentParser(
-        description="Build a custom SHARP download-font package APK from a TTF.",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="example: python shfontpack.py MyFont.ttf --display \"My Font\"")
-    ap.add_argument("font", nargs="?", help="TTF file (TrueType outlines)")
-    ap.add_argument("-o", "--out", help="output APK (default: <font>_<name>.apk)")
-    ap.add_argument("--name", help="internal font name, same length as the template name "
-                                  "(TA_POPsuzuki = 12 chars); default: from family name / random")
-    ap.add_argument("--display", help="display name written to config.xml (default: font family name)")
-    ap.add_argument("--key", help="RSA private or public key PEM (default: config/env)")
-    ap.add_argument("--template", help="official SHARP font package APK used as template (default: config/env)")
-    ap.add_argument("--charset", default=None,
-                    help="gb2312 (default when the font is too large) | all | path to a text file whose chars to keep")
-    ap.add_argument("--max-mb", type=float, default=25.5,
-                    help="max plaintext TTF size in MB (default 25.5; the measured FontManager "
-                         "ceiling is about 26 MB, see README)")
-    ap.add_argument("--install", action="store_true", help="run adb install -r after building")
-    ap.add_argument("--adb", help="path to adb executable (default: $ADB, ./adb/adb.exe, PATH)")
-    ap.add_argument("--no-install-prompt", action="store_true",
-                    help="do not ask whether to adb-install after building")
-    ap.add_argument("--check", action="store_true", help="check the environment and exit")
+        raise SystemExit("missing fonttools; run python -m pip install -r requirements.txt")
+    ap = argparse.ArgumentParser(description="SHARP font packer; TTF/OTF and TTC/OTC face extraction. Full coverage by default.")
+    ap.add_argument("font", help="TTF/OTF/TTC/OTC file")
+    ap.add_argument("-o", "--out", help="output APK")
+    ap.add_argument("--name", help="internal font name, same length as template name")
+    ap.add_argument("--display", help="display name")
+    ap.add_argument("--key", help="local RSA public key PEM (private not required)")
+    ap.add_argument("--template", help="official local SHARP font template")
+    ap.add_argument("--charset", default="all", help="all (default; no subsetting), gb2312, or text-file path")
+    ap.add_argument("--max-mb", type=float, default=None, help="optional local plaintext limit in MiB (legacy flag; not device capacity)")
+    ap.add_argument("--face", type=int, help="zero-based TTC/OTC face index")
+    ap.add_argument("--list-faces", action="store_true", help="show collection face indices without key/template")
+    ap.add_argument("--inspect", action="store_true", help="size and coverage preflight only; no APK or key needed")
+    ap.add_argument("--trim-hinting", action="store_true", help="optional static TTF hint removal, NOT glyph subsetting; may affect small-size appearance")
+    ap.add_argument("--experimental-over-limit", action="store_true", help="allow APK beyond measured device limit (NOT a device-side unlock; disables --install)")
+    ap.add_argument("--install", action="store_true", help="run adb install -r after normal build")
     args = ap.parse_args(argv)
-    if args.check:
-        return env_report()
-    if not args.font:
-        ap.error("the following arguments are required: font")
-
-    cfg = jload_config()
-    env = os.environ
-    key_path = args.key or env.get("SHFONTPACK_KEY") or cfg.get("key")
-    tpl_path = args.template or env.get("SHFONTPACK_TEMPLATE") or cfg.get("template")
-    if not key_path:
-        # the repo ships the LP-01 RSA *public* key; it is all that is needed to pack
-        bundled_pub = os.path.join(HERE, "keys", "sharp_rsa_public.pem")
-        if os.path.isfile(bundled_pub):
-            key_path = bundled_pub
-            print(f"[i] no key configured -> using bundled public key: {bundled_pub}")
-    key_path = resolve_path(key_path, HERE)
-    tpl_path = resolve_path(tpl_path, HERE)
-    if not key_path or not os.path.isfile(key_path):
-        ap.error("no RSA key: pass --key, set SHFONTPACK_KEY, or put \"key\" in config.json")
-    if not tpl_path or not os.path.isfile(tpl_path):
-        ap.error("no template APK: pass --template, set SHFONTPACK_TEMPLATE, or put \"template\" in config.json")
 
     if not os.path.isfile(args.font):
         ap.error(f"font not found: {args.font}")
-
-    pub, priv = load_rsa_key(key_path)
-    _, old_name = template_info(tpl_path)
-
-    family = font_family(args.font)
-    display = args.display or family
-    name = args.name or pick_name(family, len(old_name))
-    if args.name is None and not re.fullmatch(r"[A-Za-z0-9]+", name):
-        name = pick_name("SFP", len(old_name))
-
-    src_size = os.path.getsize(args.font)
-    max_bytes = int(args.max_mb * 1024 * 1024)
-    tmpdir = tempfile.mkdtemp(prefix="shfontpack_")
-    plain_path = args.font
-
-    charset = args.charset
-    do_subset = False
-    uni = None
-    if charset is None:
-        if src_size > max_bytes:
-            do_subset = True
-            uni = gb2312_unicodes()
-            print(f"[i] font is {human(src_size)} > {args.max_mb} MB -> subsetting to GB2312+ASCII+punct+kana")
-    elif charset == "all":
-        do_subset = False
-    elif charset == "gb2312":
-        do_subset = True
-        uni = gb2312_unicodes()
-    elif os.path.isfile(charset):
-        do_subset = True
-        text = open(charset, "r", encoding="utf-8").read()
-        uni = set(ord(c) for c in text) | set(range(0x20, 0x7F))
-        print(f"[i] subsetting to the characters in {charset} ({len(uni)} codepoints)")
-    else:
-        ap.error("--charset must be gb2312, all, or a path to a text file")
-
-    if do_subset:
-        plain_path = os.path.join(tmpdir, "subset.ttf")
-        size, glyphs = subset_font(args.font, plain_path, uni)
-        print(f"[i] subset: {human(size)}, {glyphs} glyphs")
-    else:
-        size = src_size
-
-    plain = open(plain_path, "rb").read()
-    if plain[:4] not in (b"\x00\x01\x00\x00", b"OTTO", b"true"):
-        raise SystemExit("[!] not a TTF/OTF file")
-    if plain[:4] == b"OTTO":
-        print("[warn] CFF/OTF font: Sharp's decoder is only known to accept TrueType (glyf) fonts")
-    if len(plain) > max_bytes:
-        raise SystemExit(f"[!] plaintext TTF is {human(len(plain))} > --max-mb {args.max_mb}; "
-                         "use --charset gb2312 or a smaller text file")
-    # measured on LP-01: Finalize succeeds up to ~25.9 MB plaintext, fails at ~26.05 MB.
-    # nativeGetDataTransferBufferSize() == 0x32000 (204,800); 127 transfer units = 26,009,600
-    # bytes of font0.dat looks like the real ceiling.
-    _full, _rem = divmod(len(plain), 102400)
-    _f0 = _full * (4 + 102416) + ((4 + _rem + (16 - _rem % 16)) if _rem else 0)
-    _ceil = 127 * 204800
-    if _f0 > _ceil:
-        print(f"[warn] font0.dat would be {_f0:,} bytes > the measured FontManager ceiling "
-              f"({_ceil:,} = 127 x 204800). Finalize will likely return false; trim some glyphs.")
-
-    out = args.out or os.path.splitext(args.font)[0] + f"_{name}.apk"
-    out = os.path.abspath(out)
-    info = build_package(tpl_path, pub, priv, plain, name=name, display=display, out=out)
-
-    try:
-        verify_package(out, plain, info["aes_key"], priv)
-        print("[ok] round-trip verified (font0.dat decrypts back to the exact input TTF)")
-    except Exception as e:  # noqa: BLE001
-        raise SystemExit(f"[!] verification failed: {e}")
-
-    print()
-    print(f"[+] wrote {out}  ({human(info['apk'])})")
-    print(f"    font name : SHARP_{name}   (this is what Font Manager lists)")
-    print(f"    display   : {display}")
-    print(f"    font0.dat : {human(info['font0'])}   key0.dat: {info['key0']} bytes")
-    print("    install   : adb install -r \"" + out + "\"")
-    print("    then open Font Manager -> select it -> reboot.")
-    adb = find_adb(args.adb)
-    if args.install:
-        return adb_install(out, adb, name)
-    if not args.no_install_prompt and sys.stdin.isatty():
+    if args.max_mb is not None and (not math.isfinite(args.max_mb) or args.max_mb <= 0):
+        ap.error("--max-mb must be a positive finite MiB value")
+    if args.experimental_over_limit and args.install:
+        ap.error("experimental over-limit packages must not be auto-installed")
+    with tempfile.TemporaryDirectory(prefix="shfontpack_") as tmpdir:
         try:
-            ans = input("\n现在用 adb 安装到手机吗？[y/N] ").strip().lower()
-        except EOFError:
-            ans = ""
-        if ans in ("y", "yes"):
-            return adb_install(out, adb, name)
-    return 0
+            result = prepare_font(args.font, tmpdir, args.face, args.list_faces, args.trim_hinting)
+        except Exception as e:
+            ap.error(f"font preparation failed: {e}")
+        if args.list_faces:
+            return 0
+        plain_path, family, detail, old_glyphs, old_chars = result
+        print(f"[i] selected: {detail}")
+        print(f"[i] input container: {human(os.path.getsize(args.font))}")
+        if args.charset != "all":
+            if args.charset == "gb2312":
+                uni = gb2312_unicodes()
+            elif os.path.isfile(args.charset):
+                text = open(args.charset, "r", encoding="utf-8-sig").read()
+                uni = set(ord(c) for c in text) | set(range(0x20, 0x7F))
+            else:
+                ap.error("--charset must be all, gb2312, or a path to a text file")
+            dst = os.path.join(tmpdir,"subset.ttf")
+            subset_font(plain_path,dst,uni)
+            plain_path=dst
+            print("[!] explicitly requested subsetting; glyph coverage may be reduced")
+        from fontTools.ttLib import TTFont
+        f=TTFont(plain_path,lazy=True)
+        try:
+            glyphs=len(f.getGlyphOrder()); chars=len(f.getBestCmap() or {})
+            glyf="glyf" in f; variable="fvar" in f
+        finally:
+            f.close()
+        n=os.path.getsize(plain_path); projected=encrypted_font_size(n)
+        print(f"[i] selected plaintext: {human(n)}; {glyphs}/{old_glyphs} glyphs; {chars}/{old_chars} best-cmap codepoints")
+        print(f"[i] exact font0.dat size: {human(projected)}; measured ceiling: {human(MEASURED_FONT0_LIMIT)}")
+        print(f"[i] maximum plaintext for this block framing: {human(max_plain_size())}")
+        if not glyf:
+            print("[warn] CFF/OTF decoder compatibility is not verified on LP-01; prefer TrueType glyf")
+        if variable:
+            print("[warn] variable-font compatibility is not verified on LP-01")
+        if projected > MEASURED_FONT0_LIMIT:
+            print(f"[warn] {projected - MEASURED_FONT0_LIMIT:,} bytes over the measured phone-side limit; Finalize may fail")
+        if args.inspect:
+            return 0
+        if args.max_mb is not None and n > int(args.max_mb*1048576):
+            ap.error("plaintext exceeds explicit local --max-mb cap; nothing was subset automatically")
+        if projected > MEASURED_FONT0_LIMIT and not args.experimental_over_limit:
+            ap.error("measured phone-side limit exceeded; use --trim-hinting for static TrueType, or --experimental-over-limit to build only")
+        cfg=jload_config();env=os.environ
+        key_path=args.key or env.get("SHFONTPACK_KEY") or cfg.get("key")
+        tpl_path=args.template or env.get("SHFONTPACK_TEMPLATE") or cfg.get("template")
+        if not key_path:
+            bundled_pub=os.path.join(HERE,"keys","sharp_rsa_public.pem")
+            if os.path.isfile(bundled_pub):
+                key_path=bundled_pub
+        key_path=resolve_path(key_path,HERE);tpl_path=resolve_path(tpl_path,HERE)
+        if not key_path or not os.path.isfile(key_path):
+            ap.error("no local RSA public key: pass --key or configure it")
+        if not tpl_path or not os.path.isfile(tpl_path):
+            ap.error("no local font template APK: pass --template or configure it")
+        pub,priv=load_rsa_key(key_path)
+        _,old_name=template_info(tpl_path)
+        display=args.display or family
+        name=args.name or pick_name(family,len(old_name))
+        with open(plain_path,"rb") as file:
+            plain=file.read()
+        out=os.path.abspath(args.out or os.path.splitext(args.font)[0]+f"_{name}.apk")
+        info=build_package(tpl_path,pub,priv,plain,name=name,display=display,out=out)
+        verify_package(out,plain,info["aes_key"],priv)
+        if info["font0"] != projected:
+            raise RuntimeError("encrypted size prediction mismatch")
+        print("[ok] exact plaintext round-trip and encrypted size verified")
+        print(f"[+] wrote {out} ({human(info['apk'])})")
+        print(f"    font name: SHARP_{name}; display: {display}")
+        if projected > MEASURED_FONT0_LIMIT:
+            print("    EXPERIMENTAL only: package generated, phone-side installation NOT verified.")
+        else:
+            print("    Install on your own device and verify Font Manager; then select/reboot.")
+        if args.install:
+            subprocess.run(["adb","install","-r",out],check=True)
+        return 0
 
 
 if __name__ == "__main__":
